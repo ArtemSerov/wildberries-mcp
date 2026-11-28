@@ -53,11 +53,41 @@ describe("Tool handlers — host routing", () => {
     );
   });
 
-  it("get_product -> content host", async () => {
-    await handleTool(client, "get_product", { nmIDs: [123, 456] });
-    expect(client.post).toHaveBeenCalledWith(HOSTS.content, "/content/v2/get/cards/detail", {
-      nmIDs: [123, 456],
+  it("list_products cursor includes updatedAt + nmID", async () => {
+    await handleTool(client, "list_products", {
+      limit: 10,
+      cursorUpdatedAt: "2023-12-06T11:17:00.96577Z",
+      cursorNmID: 370870300,
     });
+    expect(client.post).toHaveBeenCalledWith(
+      HOSTS.content,
+      "/content/v2/get/cards/list",
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          cursor: {
+            limit: 10,
+            updatedAt: "2023-12-06T11:17:00.96577Z",
+            nmID: 370870300,
+          },
+        }),
+      }),
+    );
+  });
+
+  it("get_product -> cards/list textSearch (detail removed)", async () => {
+    (client.post as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      cards: [{ nmID: 123, vendorCode: "A" }],
+    });
+    await handleTool(client, "get_product", { nmIDs: [123] });
+    expect(client.post).toHaveBeenCalledWith(
+      HOSTS.content,
+      "/content/v2/get/cards/list",
+      expect.objectContaining({
+        settings: expect.objectContaining({
+          filter: expect.objectContaining({ textSearch: "123" }),
+        }),
+      }),
+    );
   });
 
   it("update_prices -> prices host", async () => {
@@ -66,15 +96,17 @@ describe("Tool handlers — host routing", () => {
     expect(client.post).toHaveBeenCalledWith(HOSTS.prices, "/api/v2/upload/task", { data: prices });
   });
 
-  it("update_stocks -> marketplace host", async () => {
-    const stocks = [{ sku: "ABC", amount: 10 }];
+  it("update_stocks -> marketplace host with chrtId", async () => {
+    const stocks = [{ chrtId: 555, amount: 10 }];
     await handleTool(client, "update_stocks", { warehouseId: 42, stocks });
     expect(client.put).toHaveBeenCalledWith(HOSTS.marketplace, "/api/v3/stocks/42", { stocks });
   });
 
-  it("get_stocks -> marketplace host", async () => {
-    await handleTool(client, "get_stocks", { warehouseId: 99 });
-    expect(client.post).toHaveBeenCalledWith(HOSTS.marketplace, "/api/v3/stocks/99", { skus: [] });
+  it("get_stocks -> marketplace host with chrtIds", async () => {
+    await handleTool(client, "get_stocks", { warehouseId: 99, chrtIds: [1, 2] });
+    expect(client.post).toHaveBeenCalledWith(HOSTS.marketplace, "/api/v3/stocks/99", {
+      chrtIds: [1, 2],
+    });
   });
 
   it("get_orders -> marketplace host", async () => {
@@ -97,23 +129,32 @@ describe("Tool handlers — host routing", () => {
     });
   });
 
-  it("get_incomes -> statistics host", async () => {
-    await handleTool(client, "get_incomes", { dateFrom: "2024-01-01T00:00:00Z" });
-    expect(client.get).toHaveBeenCalledWith(HOSTS.statistics, "/api/v1/supplier/incomes", {
-      dateFrom: "2024-01-01T00:00:00Z",
+  it("get_incomes -> supplies host (FBW supplies list)", async () => {
+    await handleTool(client, "get_incomes", {
+      dateFrom: "2024-01-01",
+      dateTo: "2024-01-31",
+      limit: 100,
     });
+    expect(client.post).toHaveBeenCalledWith(
+      HOSTS.supplies,
+      "/api/v1/supplies",
+      { dates: [{ from: "2024-01-01", till: "2024-01-31", type: "factDate" }] },
+      { limit: "100" },
+    );
   });
 
-  it("get_fbw_stocks -> statistics host", async () => {
-    await handleTool(client, "get_fbw_stocks", { dateFrom: "2024-01-01T00:00:00Z" });
-    expect(client.get).toHaveBeenCalledWith(HOSTS.statistics, "/api/v1/supplier/stocks", {
-      dateFrom: "2024-01-01T00:00:00Z",
-    });
+  it("get_fbw_stocks -> analytics stocks-report", async () => {
+    await handleTool(client, "get_fbw_stocks", { nmIds: [11], limit: 1000 });
+    expect(client.post).toHaveBeenCalledWith(
+      HOSTS.analytics,
+      "/api/analytics/v1/stocks-report/wb-warehouses",
+      { nmIds: [11], limit: 1000, offset: 0 },
+    );
   });
 
-  it("get_warehouses -> marketplace host", async () => {
+  it("get_warehouses -> marketplace /warehouses", async () => {
     await handleTool(client, "get_warehouses", {});
-    expect(client.get).toHaveBeenCalledWith(HOSTS.marketplace, "/api/v3/offices");
+    expect(client.get).toHaveBeenCalledWith(HOSTS.marketplace, "/api/v3/warehouses");
   });
 
   it("get_supply -> marketplace host", async () => {
@@ -128,14 +169,17 @@ describe("Tool handlers — host routing", () => {
     });
   });
 
-  it("add_orders_to_supply -> marketplace host, one PATCH per order", async () => {
+  it("add_orders_to_supply -> batch PATCH marketplace path", async () => {
     const result = await handleTool(client, "add_orders_to_supply", {
       supplyId: "WB-GI-1",
       orderIds: [11, 22],
     });
-    expect(client.patch).toHaveBeenCalledTimes(2);
-    expect(client.patch).toHaveBeenNthCalledWith(1, HOSTS.marketplace, "/api/v3/supplies/WB-GI-1/orders/11");
-    expect(client.patch).toHaveBeenNthCalledWith(2, HOSTS.marketplace, "/api/v3/supplies/WB-GI-1/orders/22");
+    expect(client.patch).toHaveBeenCalledTimes(1);
+    expect(client.patch).toHaveBeenCalledWith(
+      HOSTS.marketplace,
+      "/api/marketplace/v3/supplies/WB-GI-1/orders",
+      { orders: [11, 22] },
+    );
     expect(result).toEqual({ supplyId: "WB-GI-1", added: [11, 22] });
   });
 
@@ -159,23 +203,31 @@ describe("Tool handlers — host routing", () => {
     expect(path).toBe("/api/v3/supplies/..%2Forders%2F999/deliver");
   });
 
-  it("get_statistics -> statistics host, v5 path", async () => {
+  it("get_statistics -> finance sales-reports/detailed", async () => {
     await handleTool(client, "get_statistics", {
       dateFrom: "2024-01-01T00:00:00Z",
       dateTo: "2024-01-31T00:00:00Z",
     });
-    expect(client.get).toHaveBeenCalledWith(HOSTS.statistics, "/api/v5/supplier/reportDetailByPeriod", {
+    expect(client.post).toHaveBeenCalledWith(HOSTS.finance, "/api/finance/v1/sales-reports/detailed", {
       dateFrom: "2024-01-01T00:00:00Z",
       dateTo: "2024-01-31T00:00:00Z",
+      rrdId: 0,
+      period: "weekly",
     });
   });
 
-  it("get_funnel -> analytics host", async () => {
+  it("get_funnel -> analytics v3 sales-funnel", async () => {
     await handleTool(client, "get_funnel", { dateFrom: "2024-01-01", dateTo: "2024-01-31" });
     expect(client.post).toHaveBeenCalledWith(
       HOSTS.analytics,
-      "/api/v2/nm-report/detail",
-      expect.objectContaining({ period: { begin: "2024-01-01", end: "2024-01-31" }, page: 1 }),
+      "/api/analytics/v3/sales-funnel/products",
+      expect.objectContaining({
+        selectedPeriod: { start: "2024-01-01", end: "2024-01-31" },
+        pastPeriod: expect.objectContaining({ start: expect.any(String), end: expect.any(String) }),
+        limit: 50,
+        offset: 0,
+        nmIds: [],
+      }),
     );
   });
 
@@ -197,11 +249,11 @@ describe("Tool handlers — host routing", () => {
     });
   });
 
-  it("reply_feedback -> feedbacks host", async () => {
-    await handleTool(client, "reply_feedback", { id: "fb-123", text: "Спасибо!" });
-    expect(client.patch).toHaveBeenCalledWith(HOSTS.feedbacks, "/api/v1/feedbacks", {
+  it("reply_feedback -> POST /feedbacks/answer", async () => {
+    await handleTool(client, "reply_feedback", { id: "fb-123", text: "Thanks!" });
+    expect(client.post).toHaveBeenCalledWith(HOSTS.feedbacks, "/api/v1/feedbacks/answer", {
       id: "fb-123",
-      text: "Спасибо!",
+      text: "Thanks!",
     });
   });
 
@@ -215,19 +267,20 @@ describe("Tool handlers — host routing", () => {
   });
 
   it("reply_question -> feedbacks host", async () => {
-    await handleTool(client, "reply_question", { id: "q-1", text: "Ответ" });
+    await handleTool(client, "reply_question", { id: "q-1", text: "Answer" });
     expect(client.patch).toHaveBeenCalledWith(HOSTS.feedbacks, "/api/v1/questions", {
       id: "q-1",
-      answer: { text: "Ответ" },
+      answer: { text: "Answer" },
       state: "wbRu",
     });
   });
 
-  it("get_returns -> returns host", async () => {
-    await handleTool(client, "get_returns", { limit: 50 });
+  it("get_returns -> returns host with nm_id", async () => {
+    await handleTool(client, "get_returns", { limit: 50, nmId: 196320101 });
     expect(client.get).toHaveBeenCalledWith(HOSTS.returns, "/api/v1/claims", {
       is_archive: "false",
       limit: "50",
+      nm_id: "196320101",
     });
   });
 
@@ -243,15 +296,17 @@ describe("Tool handlers — host routing", () => {
     expect(client.get).toHaveBeenCalledWith(HOSTS.advert, "/adv/v1/promotion/count");
   });
 
-  it("get_campaign_stats -> advert host", async () => {
+  it("get_campaign_stats -> GET adv/v3/fullstats", async () => {
     await handleTool(client, "get_campaign_stats", {
-      campaignIds: [7],
+      campaignIds: [7, 8],
       dateFrom: "2024-01-01",
       dateTo: "2024-01-31",
     });
-    expect(client.post).toHaveBeenCalledWith(HOSTS.advert, "/adv/v2/fullstats", [
-      { id: 7, interval: { begin: "2024-01-01", end: "2024-01-31" } },
-    ]);
+    expect(client.get).toHaveBeenCalledWith(HOSTS.advert, "/adv/v3/fullstats", {
+      ids: "7,8",
+      beginDate: "2024-01-01",
+      endDate: "2024-01-31",
+    });
   });
 });
 
@@ -261,30 +316,28 @@ describe("get_abc_analysis", () => {
     client = createMockClient();
   });
 
-  it("hits statistics host and classifies by revenue (data-wrapped response)", async () => {
-    (client.get as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      data: [
-        { nm_id: 1, sa_name: "Prod A", retail_amount: 800, quantity: 10 },
-        { nm_id: 2, sa_name: "Prod B", retail_amount: 150, quantity: 5 },
-        { nm_id: 3, sa_name: "Prod C", retail_amount: 50, quantity: 2 },
-      ],
-    });
+  it("hits finance host and classifies by revenue (camelCase fields)", async () => {
+    (client.post as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      { nmId: 1, vendorCode: "Prod A", retailAmount: "800", quantity: 10 },
+      { nmId: 2, vendorCode: "Prod B", retailAmount: "150", quantity: 5 },
+      { nmId: 3, vendorCode: "Prod C", retailAmount: "50", quantity: 2 },
+    ]);
     const result = (await handleTool(client, "get_abc_analysis", {
       dateFrom: "2024-01-01T00:00:00Z",
       dateTo: "2024-01-31T00:00:00Z",
     })) as { summary: { A: number; totalProducts: number }; items: unknown[] };
-    expect(client.get).toHaveBeenCalledWith(
-      HOSTS.statistics,
-      "/api/v5/supplier/reportDetailByPeriod",
-      expect.objectContaining({ dateFrom: "2024-01-01T00:00:00Z" }),
+    expect(client.post).toHaveBeenCalledWith(
+      HOSTS.finance,
+      "/api/finance/v1/sales-reports/detailed",
+      expect.objectContaining({ dateFrom: "2024-01-01T00:00:00Z", period: "weekly" }),
     );
     expect(result.summary.totalProducts).toBe(3);
     expect(result.summary.A).toBe(1);
     expect(result.items).toHaveLength(3);
   });
 
-  it("tolerates a top-level array response (real API shape)", async () => {
-    (client.get as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+  it("tolerates snake_case legacy field names", async () => {
+    (client.post as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
       { nm_id: 1, sa_name: "A", retail_amount: 100, quantity: 1 },
       { nm_id: 1, sa_name: "A", retail_amount: 50, quantity: 1 },
     ]);
@@ -292,7 +345,7 @@ describe("get_abc_analysis", () => {
       dateFrom: "x",
       dateTo: "y",
     })) as { summary: { totalProducts: number; totalRevenue: number } };
-    expect(result.summary.totalProducts).toBe(1); // grouped by nm_id
+    expect(result.summary.totalProducts).toBe(1);
     expect(result.summary.totalRevenue).toBe(150);
   });
 });

@@ -12,7 +12,7 @@ import { WBClient } from "./client.js";
 import { toolDefinitions } from "./tools.js";
 import { createServer, TOOL_COUNT } from "./server.js";
 
-export const VERSION = "1.0.0";
+export const VERSION = "1.1.0";
 
 const WB_API_TOKEN = process.env.WB_API_TOKEN;
 

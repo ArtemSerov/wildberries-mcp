@@ -58,8 +58,10 @@ npx @smithery/cli install @theyahia/wildberries-mcp
 | Контент | `list_products`, `get_product` |
 | Цены и скидки | `update_prices` |
 | Маркетплейс | `update_stocks`, `get_stocks`, `get_orders`, `get_new_orders`, `get_warehouses`, `get_supply`, `create_supply`, `add_orders_to_supply`, `deliver_supply`, `get_supply_barcode` |
-| Статистика | `get_sales`, `get_incomes`, `get_fbw_stocks`, `get_statistics`, `get_abc_analysis` |
-| Аналитика | `get_funnel`, `get_paid_storage` |
+| Статистика | `get_sales` |
+| Аналитика | `get_funnel`, `get_paid_storage`, `get_fbw_stocks` |
+| Финансы | `get_statistics`, `get_abc_analysis` |
+| Поставки | `get_incomes` (FBW supplies-api) |
 | Тарифы (Общее) | `get_commission`, `get_tariffs` |
 | Отзывы и вопросы | `get_feedbacks`, `reply_feedback`, `get_questions`, `reply_question` |
 | Возвраты | `get_returns` |
@@ -80,6 +82,8 @@ Seller API Wildberries — это **не** единый шлюз. `seller.wildbe
 | Маркетплейс (FBS) | `marketplace-api.wildberries.ru` |
 | Статистика | `statistics-api.wildberries.ru` |
 | Аналитика | `seller-analytics-api.wildberries.ru` |
+| Финансы | `finance-api.wildberries.ru` |
+| Поставки FBW | `supplies-api.wildberries.ru` |
 | Общее / Тарифы | `common-api.wildberries.ru` |
 | Отзывы и вопросы | `feedbacks-api.wildberries.ru` |
 | Возвраты | `returns-api.wildberries.ru` |
@@ -91,10 +95,10 @@ Seller API Wildberries — это **не** единый шлюз. `seller.wildbe
 | Инструмент | Метод | Хост · Эндпоинт |
 |------|--------|-----------------|
 | `list_products` | POST | content · `/content/v2/get/cards/list` |
-| `get_product` | POST | content · `/content/v2/get/cards/detail` |
+| `get_product` | POST | content · `/content/v2/get/cards/list` (textSearch по nmID; `cards/detail` удалён) |
 | `update_prices` | POST | prices · `/api/v2/upload/task` |
-| `update_stocks` | PUT | marketplace · `/api/v3/stocks/{warehouseId}` |
-| `get_stocks` | POST | marketplace · `/api/v3/stocks/{warehouseId}` |
+| `update_stocks` | PUT | marketplace · `/api/v3/stocks/{warehouseId}` (тело: `chrtId` + `amount`) |
+| `get_stocks` | POST | marketplace · `/api/v3/stocks/{warehouseId}` (тело: `chrtIds`) |
 
 ### Заказы и продажи
 | Инструмент | Метод | Хост · Эндпоинт |
@@ -102,25 +106,25 @@ Seller API Wildberries — это **не** единый шлюз. `seller.wildbe
 | `get_orders` | GET | marketplace · `/api/v3/orders` |
 | `get_new_orders` | GET | marketplace · `/api/v3/orders/new` |
 | `get_sales` | GET | statistics · `/api/v1/supplier/sales` |
-| `get_incomes` | GET | statistics · `/api/v1/supplier/incomes` |
-| `get_fbw_stocks` | GET | statistics · `/api/v1/supplier/stocks` |
+| `get_incomes` | POST | supplies · `/api/v1/supplies` (FBW) |
+| `get_fbw_stocks` | POST | analytics · `/api/analytics/v1/stocks-report/wb-warehouses` |
 
 ### Склады и поставки FBS
 | Инструмент | Метод | Хост · Эндпоинт |
 |------|--------|-----------------|
-| `get_warehouses` | GET | marketplace · `/api/v3/offices` |
+| `get_warehouses` | GET | marketplace · `/api/v3/warehouses` |
 | `get_supply` | GET | marketplace · `/api/v3/supplies` |
 | `create_supply` | POST | marketplace · `/api/v3/supplies` |
-| `add_orders_to_supply` | PATCH | marketplace · `/api/v3/supplies/{id}/orders/{orderId}` |
+| `add_orders_to_supply` | PATCH | marketplace · `/api/marketplace/v3/supplies/{id}/orders` |
 | `deliver_supply` | PATCH | marketplace · `/api/v3/supplies/{id}/deliver` |
 | `get_supply_barcode` | GET | marketplace · `/api/v3/supplies/{id}/barcode` |
 
-### Аналитика
+### Аналитика и финансы
 | Инструмент | Метод | Хост · Эндпоинт |
 |------|--------|-----------------|
-| `get_statistics` | GET | statistics · `/api/v5/supplier/reportDetailByPeriod` |
-| `get_abc_analysis` | GET | statistics · `reportDetailByPeriod` (Парето считается на месте) |
-| `get_funnel` | POST | analytics · `/api/v2/nm-report/detail` |
+| `get_statistics` | POST | finance · `/api/finance/v1/sales-reports/detailed` |
+| `get_abc_analysis` | POST | finance · `sales-reports/detailed` (Парето на месте) |
+| `get_funnel` | POST | analytics · `/api/analytics/v3/sales-funnel/products` |
 | `get_paid_storage` | GET | analytics · `/api/v1/paid_storage` (асинхронный отчёт) |
 
 ### Справочники по ценообразованию
@@ -133,7 +137,7 @@ Seller API Wildberries — это **не** единый шлюз. `seller.wildbe
 | Инструмент | Метод | Хост · Эндпоинт |
 |------|--------|-----------------|
 | `get_feedbacks` | GET | feedbacks · `/api/v1/feedbacks` |
-| `reply_feedback` | PATCH | feedbacks · `/api/v1/feedbacks` |
+| `reply_feedback` | POST | feedbacks · `/api/v1/feedbacks/answer` |
 | `get_questions` | GET | feedbacks · `/api/v1/questions` |
 | `reply_question` | PATCH | feedbacks · `/api/v1/questions` |
 
@@ -143,7 +147,7 @@ Seller API Wildberries — это **не** единый шлюз. `seller.wildbe
 | `get_returns` | GET | returns · `/api/v1/claims` |
 | `get_balance` | GET | advert · `/adv/v1/balance` |
 | `list_campaigns` | GET | advert · `/adv/v1/promotion/count` |
-| `get_campaign_stats` | POST | advert · `/adv/v2/fullstats` |
+| `get_campaign_stats` | GET | advert · `/adv/v3/fullstats` |
 
 ## Ограничение частоты запросов
 

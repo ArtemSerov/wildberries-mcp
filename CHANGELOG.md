@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.1.0
+
+Aligned all 30 tools with current Wildberries OpenAPI (`docs/*.yaml`, 2026).
+
+### Fixed (breaking API alignment)
+
+- **`get_funnel`** → `POST /api/analytics/v3/sales-funnel/products` (`selectedPeriod` / `pastPeriod`).
+- **`get_campaign_stats`** → `GET /adv/v3/fullstats` (`ids`, `beginDate`, `endDate`).
+- **`update_stocks` / `get_stocks`** → body uses `chrtId` / `chrtIds` (SKU barcodes no longer update stocks).
+- **`get_warehouses`** → `GET /api/v3/warehouses` (seller warehouses; not WB `offices`).
+- **`add_orders_to_supply`** → `PATCH /api/marketplace/v3/supplies/{id}/orders` with `{ orders: [...] }`.
+- **`reply_feedback`** → `POST /api/v1/feedbacks/answer`.
+- **`get_product`** → `cards/list` + `textSearch` (`cards/detail` removed from API).
+- **`get_incomes`** → FBW `POST supplies-api /api/v1/supplies`.
+- **`get_fbw_stocks`** → `POST /api/analytics/v1/stocks-report/wb-warehouses`.
+- **`get_statistics` / `get_abc_analysis`** → `POST finance-api /api/finance/v1/sales-reports/detailed`.
+- **`list_products`** cursor → `cursorUpdatedAt` + `cursorNmID`.
+- **`get_returns`** query → `nm_id`.
+
+### Added
+
+- Hosts `finance-api.wildberries.ru` and `supplies-api.wildberries.ru`.
+
 ## 1.0.0
 
 First release that actually works against the production Wildberries API. Two

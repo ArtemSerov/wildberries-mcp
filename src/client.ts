@@ -2,10 +2,11 @@
  * Wildberries Seller API HTTP client.
  *
  * The Wildberries Seller API is split across several per-category hosts
- * (content, marketplace, statistics, prices, feedbacks, analytics, common,
- * returns, advert). `https://seller.wildberries.ru` is the *web cabinet*, NOT
- * an API gateway — calls must be routed to the correct category host. Every
- * request therefore takes an explicit `host` (see {@link HOSTS}).
+ * (content, marketplace, statistics, prices, feedbacks, analytics, finance,
+ * supplies, common, returns, advert). `https://seller.wildberries.ru` is the
+ * *web cabinet*, NOT an API gateway — calls must be routed to the correct
+ * category host. Every request therefore takes an explicit `host`
+ * (see {@link HOSTS}).
  *
  * Features: per-category rate limiting (token bucket + 409 penalty handling),
  * per-request timeouts (AbortController), and structured WB error parsing.
@@ -26,6 +27,8 @@ export const HOSTS = {
   common: "common-api.wildberries.ru",
   returns: "returns-api.wildberries.ru",
   advert: "advert-api.wildberries.ru",
+  finance: "finance-api.wildberries.ru",
+  supplies: "supplies-api.wildberries.ru",
 } as const;
 
 export type WBHostKey = keyof typeof HOSTS;
@@ -55,6 +58,8 @@ export const HOST_LIMITS: Record<string, RateLimitConfig> = {
   [HOSTS.common]: { rpm: 60, minIntervalMs: 1000 },
   [HOSTS.returns]: { rpm: 100, minIntervalMs: 300 },
   [HOSTS.advert]: { rpm: 60, minIntervalMs: 1000 },
+  [HOSTS.finance]: { rpm: 1, minIntervalMs: 60_000 }, // 1/min personal
+  [HOSTS.supplies]: { rpm: 30, minIntervalMs: 2000 },
   // Per-endpoint strict caps (documented by WB):
   [LIMITER_KEYS.paidStorageCreate]: { rpm: 1, minIntervalMs: 1000 },
   [LIMITER_KEYS.paidStorageDownload]: { rpm: 1, minIntervalMs: 1000 },

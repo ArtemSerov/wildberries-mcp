@@ -55,7 +55,7 @@ describe("createServer", () => {
     const { client, server } = await connectedClient(wb);
     try {
       const res = await client.callTool({ name: "get_warehouses", arguments: {} });
-      expect(wb.get).toHaveBeenCalledWith(HOSTS.marketplace, "/api/v3/offices");
+      expect(wb.get).toHaveBeenCalledWith(HOSTS.marketplace, "/api/v3/warehouses");
       expect(res.isError).toBeFalsy();
     } finally {
       await server.close();

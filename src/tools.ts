@@ -5,16 +5,42 @@
  * schema.ts) and dispatched by `handleTool`. Every API call is routed to the
  * correct per-category host via `HOSTS` (see client.ts) — Wildberries splits
  * its API across content-api / marketplace-api / statistics-api / etc.
+ *
+ * Endpoints aligned with OpenAPI dumps in docs/ (2026).
  */
 import { HOSTS, LIMITER_KEYS, type WBClient } from "./client.js";
 
-/**
- * Detailed realization report path. Wildberries deprecated v1 in favour of v5
- * (`/api/v5/supplier/reportDetailByPeriod`). A newer finance API
- * (`POST /api/finance/v1/sales-reports/...`) is the eventual successor — if v5
- * stops responding, migrate here. VERIFY against current WB docs with a live token.
- */
-const REPORT_DETAIL_PATH = "/api/v5/supplier/reportDetailByPeriod";
+/** Realization report detail (Finance category). Replaces statistics v5 reportDetailByPeriod. */
+const SALES_REPORTS_DETAILED = "/api/finance/v1/sales-reports/detailed";
+
+/** YYYY-MM-DD from RFC3339 / date string. */
+function toDateOnly(value: string): string {
+  return value.slice(0, 10);
+}
+
+/** Past period of the same length ending the day before selected start. */
+function defaultPastPeriod(dateFrom: string, dateTo: string): { start: string; end: string } {
+  const start = new Date(`${toDateOnly(dateFrom)}T00:00:00Z`);
+  const end = new Date(`${toDateOnly(dateTo)}T00:00:00Z`);
+  const days = Math.max(0, Math.round((end.getTime() - start.getTime()) / 86_400_000));
+  const pastEnd = new Date(start);
+  pastEnd.setUTCDate(pastEnd.getUTCDate() - 1);
+  const pastStart = new Date(pastEnd);
+  pastStart.setUTCDate(pastStart.getUTCDate() - days);
+  return {
+    start: pastStart.toISOString().slice(0, 10),
+    end: pastEnd.toISOString().slice(0, 10),
+  };
+}
+
+function asNumber(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+}
 
 // ---------- Tool definitions ----------
 
@@ -26,13 +52,21 @@ export const toolDefinitions = {
       type: "object" as const,
       properties: {
         limit: { type: "integer", minimum: 1, maximum: 100, description: "Number of cards to return (max 100)" },
-        cursor: { type: "string", description: "Pagination cursor (updatedAt from previous response)" },
-        textSearch: { type: "string", description: "Search text filter" },
+        cursorUpdatedAt: {
+          type: "string",
+          description: "Pagination cursor updatedAt from previous response cursor",
+        },
+        cursorNmID: {
+          type: "integer",
+          description: "Pagination cursor nmID from previous response cursor (required together with cursorUpdatedAt)",
+        },
+        textSearch: { type: "string", description: "Search by seller article, WB nmID, or barcode" },
       },
     },
   },
   get_product: {
-    description: "Get detailed info for specific product cards by nm IDs",
+    description:
+      "Get product cards by WB nm IDs via cards/list textSearch (cards/detail removed from WB API)",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -70,41 +104,44 @@ export const toolDefinitions = {
     },
   },
   update_stocks: {
-    description: "Update FBS product stocks at a specific warehouse",
+    description: "Update FBS product stocks at a seller warehouse (by chrtId size IDs)",
     inputSchema: {
       type: "object" as const,
       properties: {
-        warehouseId: { type: "integer", description: "Warehouse ID (use get_warehouses)" },
+        warehouseId: { type: "integer", description: "Seller warehouse ID (use get_warehouses)" },
         stocks: {
           type: "array",
           minItems: 1,
+          maxItems: 1000,
           items: {
             type: "object",
             properties: {
-              sku: { type: "string", description: "Barcode/SKU" },
+              chrtId: { type: "integer", description: "Product size ID (chrtId from product card)" },
               amount: { type: "integer", minimum: 0, description: "Stock quantity" },
             },
-            required: ["sku", "amount"],
+            required: ["chrtId", "amount"],
           },
-          description: "Array of stock updates",
+          description: "Array of stock updates by chrtId",
         },
       },
       required: ["warehouseId", "stocks"],
     },
   },
   get_stocks: {
-    description: "Get current FBS stock levels for a specific warehouse",
+    description: "Get FBS stock levels for a seller warehouse by chrtIds (required by WB API)",
     inputSchema: {
       type: "object" as const,
       properties: {
-        warehouseId: { type: "integer", description: "Warehouse ID (use get_warehouses to get IDs)" },
-        skus: {
+        warehouseId: { type: "integer", description: "Seller warehouse ID (use get_warehouses)" },
+        chrtIds: {
           type: "array",
-          items: { type: "string" },
-          description: "Array of barcodes/SKUs to check (leave empty for all stocks)",
+          items: { type: "integer" },
+          minItems: 1,
+          maxItems: 1000,
+          description: "Product size IDs to check (max 1000)",
         },
       },
-      required: ["warehouseId"],
+      required: ["warehouseId", "chrtIds"],
     },
   },
 
@@ -126,7 +163,7 @@ export const toolDefinitions = {
     inputSchema: { type: "object" as const, properties: {} },
   },
   get_sales: {
-    description: "Get sales report",
+    description: "Get sales report (statistics, preliminary, ~90 days)",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -138,29 +175,43 @@ export const toolDefinitions = {
     },
   },
   get_incomes: {
-    description: "Get FBW supply incomes (deliveries to WB warehouses) since a date",
+    description: "Get FBW supplies list (supplies-api; replaces removed statistics /supplier/incomes)",
     inputSchema: {
       type: "object" as const,
       properties: {
-        dateFrom: { type: "string", description: "Date from (RFC3339)" },
+        dateFrom: { type: "string", description: "Filter from date (YYYY-MM-DD or RFC3339)" },
+        dateTo: { type: "string", description: "Filter to date (YYYY-MM-DD or RFC3339, default today)" },
+        limit: { type: "integer", minimum: 1, maximum: 1000, description: "Max supplies in response (default 1000)" },
+        offset: { type: "integer", minimum: 0, description: "Offset (default 0)" },
       },
       required: ["dateFrom"],
     },
   },
   get_fbw_stocks: {
-    description: "Get FBW stock levels (goods stored at WB warehouses) since a date",
+    description: "Get current FBW stock levels at WB warehouses (analytics stocks-report)",
     inputSchema: {
       type: "object" as const,
       properties: {
-        dateFrom: { type: "string", description: "Date from (RFC3339)" },
+        nmIds: {
+          type: "array",
+          items: { type: "integer" },
+          maxItems: 1000,
+          description: "Optional filter by WB nmIds (empty = all, subject to limit)",
+        },
+        chrtIds: {
+          type: "array",
+          items: { type: "integer" },
+          description: "Optional size IDs (only with nmIds)",
+        },
+        limit: { type: "integer", minimum: 1, maximum: 250000, description: "Rows in response (default 250000)" },
+        offset: { type: "integer", minimum: 0, description: "Offset (default 0)" },
       },
-      required: ["dateFrom"],
     },
   },
 
   // ----- Warehouses & supplies (FBS) -----
   get_warehouses: {
-    description: "Get list of WB warehouses (offices)",
+    description: "Get seller warehouses (warehouseId for stocks). For WB office list use offices separately in WB docs.",
     inputSchema: { type: "object" as const, properties: {} },
   },
   get_supply: {
@@ -182,7 +233,7 @@ export const toolDefinitions = {
     },
   },
   add_orders_to_supply: {
-    description: "Attach one or more assembly orders to an FBS supply",
+    description: "Attach up to 100 assembly orders to an FBS supply in one request",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -191,7 +242,8 @@ export const toolDefinitions = {
           type: "array",
           items: { type: "integer" },
           minItems: 1,
-          description: "Assembly order IDs to attach",
+          maxItems: 100,
+          description: "Assembly order IDs to attach (max 100)",
         },
       },
       required: ["supplyId", "orderIds"],
@@ -219,39 +271,52 @@ export const toolDefinitions = {
 
   // ----- Analytics & statistics -----
   get_statistics: {
-    description: "Get detailed realization (sales) report by period",
+    description: "Get realization report details for a period (finance-api sales-reports/detailed)",
     inputSchema: {
       type: "object" as const,
       properties: {
-        dateFrom: { type: "string", description: "Start date (RFC3339)" },
-        dateTo: { type: "string", description: "End date (RFC3339)" },
-        limit: { type: "integer", minimum: 1, maximum: 100000, description: "Number of records" },
-        rrdid: { type: "integer", description: "Pagination cursor (last rrd_id from previous response)" },
+        dateFrom: { type: "string", description: "Start date (RFC3339 or YYYY-MM-DD)" },
+        dateTo: { type: "string", description: "End date (RFC3339 or YYYY-MM-DD)" },
+        limit: { type: "integer", minimum: 1, maximum: 100000, description: "Number of records (default 100000)" },
+        rrdId: { type: "integer", description: "Pagination cursor (last rrdId from previous response, start with 0)" },
+        period: {
+          type: "string",
+          enum: ["daily", "weekly"],
+          description: "Report periodicity (default weekly)",
+        },
       },
       required: ["dateFrom", "dateTo"],
     },
   },
   get_abc_analysis: {
     description:
-      "Compute ABC analysis of products by sales revenue (Pareto). A = products making up the top 80% of revenue, B = next 15%, C = bottom 5%. Identifies best-sellers and slow movers.",
+      "Compute ABC analysis of products by sales revenue (Pareto) from finance realization details. A = top 80%, B = next 15%, C = bottom 5%.",
     inputSchema: {
       type: "object" as const,
       properties: {
         dateFrom: { type: "string", description: "Start date (RFC3339, e.g. 2025-01-01T00:00:00Z)" },
         dateTo: { type: "string", description: "End date (RFC3339)" },
+        period: {
+          type: "string",
+          enum: ["daily", "weekly"],
+          description: "Report periodicity (default weekly)",
+        },
       },
       required: ["dateFrom", "dateTo"],
     },
   },
   get_funnel: {
-    description: "Get the product sales funnel (views, add-to-cart, orders, buyouts) by period",
+    description: "Product sales funnel for a period (analytics v3 sales-funnel/products)",
     inputSchema: {
       type: "object" as const,
       properties: {
         dateFrom: { type: "string", description: "Start date (YYYY-MM-DD)" },
         dateTo: { type: "string", description: "End date (YYYY-MM-DD)" },
-        page: { type: "integer", minimum: 1, description: "Page number (default 1)" },
-        nmIDs: { type: "array", items: { type: "integer" }, description: "Filter by nomenclature IDs" },
+        pastDateFrom: { type: "string", description: "Comparison period start (optional; auto if omitted)" },
+        pastDateTo: { type: "string", description: "Comparison period end (optional; auto if omitted)" },
+        limit: { type: "integer", minimum: 1, maximum: 1000, description: "Cards per page (default 50)" },
+        offset: { type: "integer", minimum: 0, description: "Offset (default 0)" },
+        nmIds: { type: "array", items: { type: "integer" }, description: "Filter by nomenclature IDs" },
       },
       required: ["dateFrom", "dateTo"],
     },
@@ -331,7 +396,11 @@ export const toolDefinitions = {
       properties: {
         id: { type: "string", description: "Question ID" },
         text: { type: "string", description: "Answer text" },
-        state: { type: "string", description: "Answer state (default 'wbRu' = publish). VERIFY accepted values." },
+        state: {
+          type: "string",
+          enum: ["wbRu", "none"],
+          description: "wbRu = publish, none = reject (default wbRu)",
+        },
       },
       required: ["id", "text"],
     },
@@ -361,7 +430,7 @@ export const toolDefinitions = {
     inputSchema: { type: "object" as const, properties: {} },
   },
   get_campaign_stats: {
-    description: "Get full advertising statistics for one or more campaigns over a date range",
+    description: "Get full advertising statistics for campaigns over a date range (adv v3 fullstats)",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -369,7 +438,8 @@ export const toolDefinitions = {
           type: "array",
           items: { type: "integer" },
           minItems: 1,
-          description: "Advertising campaign IDs",
+          maxItems: 50,
+          description: "Advertising campaign IDs (max 50)",
         },
         dateFrom: { type: "string", description: "Start date (YYYY-MM-DD)" },
         dateTo: { type: "string", description: "End date (YYYY-MM-DD)" },
@@ -392,17 +462,42 @@ export async function handleTool(
     // ----- Products & content -----
     case "list_products": {
       const limit = (args.limit as number) ?? 100;
+      const cursor: Record<string, unknown> = { limit };
+      if (args.cursorUpdatedAt) {
+        cursor.updatedAt = args.cursorUpdatedAt;
+        if (args.cursorNmID !== undefined) cursor.nmID = args.cursorNmID;
+      }
       const body: Record<string, unknown> = {
         settings: {
-          cursor: args.cursor ? { limit, updatedAt: args.cursor } : { limit },
-          filter: args.textSearch ? { withPhoto: -1, textSearch: args.textSearch } : { withPhoto: -1 },
+          cursor,
+          filter: args.textSearch
+            ? { withPhoto: -1, textSearch: args.textSearch }
+            : { withPhoto: -1 },
         },
       };
       return client.post(HOSTS.content, "/content/v2/get/cards/list", body);
     }
 
-    case "get_product":
-      return client.post(HOSTS.content, "/content/v2/get/cards/detail", { nmIDs: args.nmIDs });
+    case "get_product": {
+      // cards/detail removed — resolve each nmID via cards/list textSearch.
+      const nmIDs = args.nmIDs as number[];
+      const cards: unknown[] = [];
+      for (const nmID of nmIDs) {
+        const res = await client.post<{ cards?: unknown[] }>(HOSTS.content, "/content/v2/get/cards/list", {
+          settings: {
+            cursor: { limit: 100 },
+            filter: { withPhoto: -1, textSearch: String(nmID) },
+          },
+        });
+        const found = Array.isArray(res?.cards) ? res.cards : [];
+        const exact = found.filter((card) => {
+          const c = card as { nmID?: number; nmId?: number };
+          return c.nmID === nmID || c.nmId === nmID;
+        });
+        cards.push(...(exact.length > 0 ? exact : found));
+      }
+      return { cards };
+    }
 
     case "update_prices":
       return client.post(HOSTS.prices, "/api/v2/upload/task", { data: args.prices });
@@ -414,9 +509,9 @@ export async function handleTool(
 
     case "get_stocks": {
       const warehouseId = args.warehouseId as number;
-      const skus = (args.skus as string[] | undefined) ?? [];
-      // Empty array returns all stocks for the warehouse
-      return client.post(HOSTS.marketplace, `/api/v3/stocks/${warehouseId}`, { skus });
+      return client.post(HOSTS.marketplace, `/api/v3/stocks/${warehouseId}`, {
+        chrtIds: args.chrtIds as number[],
+      });
     }
 
     // ----- Orders & sales -----
@@ -439,15 +534,37 @@ export async function handleTool(
       return client.get(HOSTS.statistics, "/api/v1/supplier/sales", params);
     }
 
-    case "get_incomes":
-      return client.get(HOSTS.statistics, "/api/v1/supplier/incomes", { dateFrom: args.dateFrom as string });
+    case "get_incomes": {
+      const dateFrom = toDateOnly(args.dateFrom as string);
+      const dateTo = args.dateTo
+        ? toDateOnly(args.dateTo as string)
+        : new Date().toISOString().slice(0, 10);
+      const query: Record<string, string> = {};
+      if (args.limit !== undefined) query.limit = String(args.limit);
+      if (args.offset !== undefined) query.offset = String(args.offset);
+      return client.post(
+        HOSTS.supplies,
+        "/api/v1/supplies",
+        {
+          dates: [{ from: dateFrom, till: dateTo, type: "factDate" }],
+        },
+        Object.keys(query).length ? query : undefined,
+      );
+    }
 
-    case "get_fbw_stocks":
-      return client.get(HOSTS.statistics, "/api/v1/supplier/stocks", { dateFrom: args.dateFrom as string });
+    case "get_fbw_stocks": {
+      const body: Record<string, unknown> = {
+        limit: (args.limit as number) ?? 250000,
+        offset: (args.offset as number) ?? 0,
+      };
+      if (args.nmIds) body.nmIds = args.nmIds;
+      if (args.chrtIds) body.chrtIds = args.chrtIds;
+      return client.post(HOSTS.analytics, "/api/analytics/v1/stocks-report/wb-warehouses", body);
+    }
 
     // ----- Warehouses & supplies (FBS) -----
     case "get_warehouses":
-      return client.get(HOSTS.marketplace, "/api/v3/offices");
+      return client.get(HOSTS.marketplace, "/api/v3/warehouses");
 
     case "get_supply": {
       const params: Record<string, string> = {};
@@ -462,10 +579,9 @@ export async function handleTool(
     case "add_orders_to_supply": {
       const supplyId = encodeURIComponent(args.supplyId as string);
       const orderIds = args.orderIds as number[];
-      // WB: one assembly order per PATCH call (returns 204). Loop sequentially.
-      for (const orderId of orderIds) {
-        await client.patch(HOSTS.marketplace, `/api/v3/supplies/${supplyId}/orders/${orderId}`);
-      }
+      await client.patch(HOSTS.marketplace, `/api/marketplace/v3/supplies/${supplyId}/orders`, {
+        orders: orderIds,
+      });
       return { supplyId: args.supplyId, added: orderIds };
     }
 
@@ -478,45 +594,54 @@ export async function handleTool(
     case "get_supply_barcode": {
       const supplyId = encodeURIComponent(args.supplyId as string);
       const type = (args.type as string) ?? "svg";
-      // VERIFY: response is JSON { barcode, file(base64) } on current API.
       return client.get(HOSTS.marketplace, `/api/v3/supplies/${supplyId}/barcode`, { type });
     }
 
     // ----- Analytics & statistics -----
     case "get_statistics": {
-      const params: Record<string, string> = {
-        dateFrom: args.dateFrom as string,
-        dateTo: args.dateTo as string,
+      const body: Record<string, unknown> = {
+        dateFrom: args.dateFrom,
+        dateTo: args.dateTo,
+        rrdId: (args.rrdId as number) ?? 0,
+        period: (args.period as string) ?? "weekly",
       };
-      if (args.limit) params.limit = String(args.limit);
-      if (args.rrdid) params.rrdid = String(args.rrdid);
-      return client.get(HOSTS.statistics, REPORT_DETAIL_PATH, params);
+      if (args.limit !== undefined) body.limit = args.limit;
+      return client.post(HOSTS.finance, SALES_REPORTS_DETAILED, body);
     }
 
     case "get_abc_analysis": {
-      const params: Record<string, string> = {
-        dateFrom: args.dateFrom as string,
-        dateTo: args.dateTo as string,
-        limit: "100000",
-        rrdid: "0",
+      const body: Record<string, unknown> = {
+        dateFrom: args.dateFrom,
+        dateTo: args.dateTo,
+        limit: 100000,
+        rrdId: 0,
+        period: (args.period as string) ?? "weekly",
       };
-      type Row = { nm_id: number; sa_name: string; retail_amount: number; quantity: number };
-      const raw = await client.get<Row[] | { data?: Row[] }>(HOSTS.statistics, REPORT_DETAIL_PATH, params);
-      // reportDetailByPeriod returns a top-level array; tolerate { data: [...] } too.
+      type Row = {
+        nmId?: number;
+        nm_id?: number;
+        vendorCode?: string;
+        sa_name?: string;
+        retailAmount?: string | number;
+        retail_amount?: number;
+        quantity?: number;
+      };
+      const raw = await client.post<Row[] | { data?: Row[] }>(HOSTS.finance, SALES_REPORTS_DETAILED, body);
       const rows: Row[] = Array.isArray(raw) ? raw : raw?.data ?? [];
 
       const grouped = new Map<number, { name: string; revenue: number; orders: number }>();
       for (const row of rows) {
-        const existing = grouped.get(row.nm_id);
+        const nmId = row.nmId ?? row.nm_id;
+        if (nmId === undefined) continue;
+        const revenue = asNumber(row.retailAmount ?? row.retail_amount);
+        const qty = asNumber(row.quantity);
+        const name = row.vendorCode ?? row.sa_name ?? String(nmId);
+        const existing = grouped.get(nmId);
         if (existing) {
-          existing.revenue += row.retail_amount ?? 0;
-          existing.orders += row.quantity ?? 0;
+          existing.revenue += revenue;
+          existing.orders += qty;
         } else {
-          grouped.set(row.nm_id, {
-            name: row.sa_name ?? String(row.nm_id),
-            revenue: row.retail_amount ?? 0,
-            orders: row.quantity ?? 0,
-          });
+          grouped.set(nmId, { name, revenue, orders: qty });
         }
       }
 
@@ -541,29 +666,36 @@ export async function handleTool(
         };
       });
 
-      const summary = {
-        A: result.filter((i) => i.class === "A").length,
-        B: result.filter((i) => i.class === "B").length,
-        C: result.filter((i) => i.class === "C").length,
-        totalProducts: result.length,
-        totalRevenue: Math.round(totalRevenue),
+      return {
+        summary: {
+          A: result.filter((i) => i.class === "A").length,
+          B: result.filter((i) => i.class === "B").length,
+          C: result.filter((i) => i.class === "C").length,
+          totalProducts: result.length,
+          totalRevenue: Math.round(totalRevenue),
+        },
+        items: result,
       };
-
-      return { summary, items: result };
     }
 
     case "get_funnel": {
-      // VERIFY body field names against WB analytics OpenAPI.
+      const dateFrom = toDateOnly(args.dateFrom as string);
+      const dateTo = toDateOnly(args.dateTo as string);
+      const past =
+        args.pastDateFrom && args.pastDateTo
+          ? { start: toDateOnly(args.pastDateFrom as string), end: toDateOnly(args.pastDateTo as string) }
+          : defaultPastPeriod(dateFrom, dateTo);
       const body: Record<string, unknown> = {
-        period: { begin: args.dateFrom, end: args.dateTo },
-        page: (args.page as number) ?? 1,
+        selectedPeriod: { start: dateFrom, end: dateTo },
+        pastPeriod: past,
+        limit: (args.limit as number) ?? 50,
+        offset: (args.offset as number) ?? 0,
+        nmIds: (args.nmIds as number[] | undefined) ?? [],
       };
-      if (args.nmIDs) body.nmIDs = args.nmIDs;
-      return client.post(HOSTS.analytics, "/api/v2/nm-report/detail", body);
+      return client.post(HOSTS.analytics, "/api/analytics/v3/sales-funnel/products", body);
     }
 
     case "get_paid_storage": {
-      // Async report: create task -> poll status -> download.
       const create = await client.get<{ data?: { taskId?: string } }>(
         HOSTS.analytics,
         "/api/v1/paid_storage",
@@ -574,7 +706,6 @@ export async function handleTool(
       if (!taskId) throw new Error("paid_storage: API did not return a taskId");
       const taskSeg = encodeURIComponent(taskId);
 
-      // VERIFY: status string ("done") and download envelope shape.
       await client.pollUntil({
         fn: () =>
           client.get<{ data?: { status?: string } }>(
@@ -621,7 +752,10 @@ export async function handleTool(
     }
 
     case "reply_feedback":
-      return client.patch(HOSTS.feedbacks, "/api/v1/feedbacks", { id: args.id, text: args.text });
+      return client.post(HOSTS.feedbacks, "/api/v1/feedbacks/answer", {
+        id: args.id,
+        text: args.text,
+      });
 
     case "get_questions": {
       const params: Record<string, string> = {
@@ -634,7 +768,6 @@ export async function handleTool(
     }
 
     case "reply_question":
-      // VERIFY: accepted `state` values for publishing an answer.
       return client.patch(HOSTS.feedbacks, "/api/v1/questions", {
         id: args.id,
         answer: { text: args.text },
@@ -643,11 +776,10 @@ export async function handleTool(
 
     // ----- Returns -----
     case "get_returns": {
-      // VERIFY: claims query parameter names against returns-api OpenAPI.
       const params: Record<string, string> = { is_archive: String(args.isArchive ?? false) };
       if (args.limit !== undefined) params.limit = String(args.limit);
       if (args.offset !== undefined) params.offset = String(args.offset);
-      if (args.nmId !== undefined) params.nmId = String(args.nmId);
+      if (args.nmId !== undefined) params.nm_id = String(args.nmId);
       return client.get(HOSTS.returns, "/api/v1/claims", params);
     }
 
@@ -658,16 +790,15 @@ export async function handleTool(
       });
 
     case "list_campaigns":
-      // VERIFY: shape; may need POST /adv/v1/promotion/adverts for full list.
       return client.get(HOSTS.advert, "/adv/v1/promotion/count");
 
     case "get_campaign_stats": {
-      // VERIFY: /adv/v2/fullstats body shape against advert-api OpenAPI.
-      const body = (args.campaignIds as number[]).map((id) => ({
-        id,
-        interval: { begin: args.dateFrom, end: args.dateTo },
-      }));
-      return client.post(HOSTS.advert, "/adv/v2/fullstats", body);
+      const ids = (args.campaignIds as number[]).join(",");
+      return client.get(HOSTS.advert, "/adv/v3/fullstats", {
+        ids,
+        beginDate: toDateOnly(args.dateFrom as string),
+        endDate: toDateOnly(args.dateTo as string),
+      });
     }
 
     default:
